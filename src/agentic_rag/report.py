@@ -160,3 +160,60 @@ def comparison_markdown(rows: list[dict], name_a: str, name_b: str) -> str:
             f"{diff} | {r['only_a']} | {r['only_b']} | {r['sign_test_p']:.3f} |"
         )
     return "\n".join(lines) + "\n"
+
+
+# --- diagnostics ------------------------------------------------------------
+
+
+def diagnostics(records: list[QuestionRecord]) -> list[dict]:
+    """What a system actually did, beyond whether it was right: how it used its
+    tools, how often it abstained, and how many right answers it gave without
+    having retrieved their facts. One row per category."""
+    rows = []
+    for category in CATEGORIES:
+        group = [r for r in records if r.category == category]
+        if not group:
+            continue
+        calls = [len(r.trace) for r in group]
+        answerable = category != "unanswerable"
+        rows.append({
+            "category": category,
+            "n": len(group),
+            "abstained": sum(r.abstained for r in group),
+            "min_tool_calls": min(calls),
+            "max_tool_calls": max(calls),
+            "no_tool_calls": sum(c == 0 for c in calls),
+            "two_or_more_retrievals": sum(sum(t["name"] == "retrieve" for t in r.trace) >= 2 for r in group),
+            "retrieved_at_all": sum(any(t["name"] == "retrieve" for t in r.trace) for r in group),
+            "correct_not_grounded": sum(r.correct >= 0.5 and not r.grounded for r in group) if answerable else None,
+        })
+    return rows
+
+
+def diagnostics_markdown(rows: list[dict]) -> str:
+    lines = [
+        "| Category | Questions | Said \"I don't know\" | Tool calls per question (min-max) | Searched at all | Searched twice or more | Right but not grounded |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        calls = f"{r['min_tool_calls']}-{r['max_tool_calls']}" if r["min_tool_calls"] != r["max_tool_calls"] else str(r["min_tool_calls"])
+        not_grounded = "n/a" if r["correct_not_grounded"] is None else r["correct_not_grounded"]
+        lines.append(
+            f"| {_CATEGORY_LABELS[r['category']]} | {r['n']} | {r['abstained']} | {calls} | "
+            f"{r['retrieved_at_all']} | {r['two_or_more_retrievals']} | {not_grounded} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def comparison_report(records_a: list[QuestionRecord], name_a: str, records_b: list[QuestionRecord], name_b: str) -> str:
+    """Everything needed to read two runs side by side, as one Markdown document."""
+    return "\n".join([
+        f"## {name_a}\n", summary_markdown(summarize(records_a)),
+        f"## {name_b}\n", summary_markdown(summarize(records_b)),
+        f"## {name_b} against {name_a}, paired, plain correctness\n",
+        comparison_markdown(compare(records_a, records_b, "correct"), name_a, name_b),
+        f"## {name_b} against {name_a}, paired, correct AND grounded in what was retrieved\n",
+        comparison_markdown(compare(records_a, records_b, "faithful"), name_a, name_b),
+        f"## What each system did: {name_a}\n", diagnostics_markdown(diagnostics(records_a)),
+        f"## What each system did: {name_b}\n", diagnostics_markdown(diagnostics(records_b)),
+    ])

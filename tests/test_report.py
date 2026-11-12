@@ -153,3 +153,42 @@ def test_compare_can_use_the_faithful_criterion():
     assert faithful["difference"] == -0.5 and (faithful["only_a"], faithful["only_b"]) == (3, 0)
     with pytest.raises(ValueError, match="metric"):
         compare(a, b, metric="vibes")
+
+
+# --- diagnostics ----------------------------------------------------------
+
+from agentic_rag.report import diagnostics, diagnostics_markdown  # noqa: E402
+
+
+def test_diagnostics_describe_tool_use_abstention_and_memory_answers():
+    search = {"name": "retrieve", "args": {}, "output": ""}
+    records = [
+        record("multi-step-1", "multi_step", 1.0, trace=[search, search], grounded=True),
+        record("multi-step-2", "multi_step", 1.0, trace=[search], grounded=False),  # right from memory
+        record("multi-step-3", "multi_step", 0.0, trace=[], abstained=True, grounded=False),
+        record("unanswerable-1", "unanswerable", 1.0, trace=[search], abstained=True, grounded=None),
+    ]
+    rows = {r["category"]: r for r in diagnostics(records)}
+    multi = rows["multi_step"]
+    assert (multi["n"], multi["abstained"], multi["min_tool_calls"], multi["max_tool_calls"]) == (3, 1, 0, 2)
+    assert (multi["no_tool_calls"], multi["retrieved_at_all"], multi["two_or_more_retrievals"]) == (1, 2, 1)
+    assert multi["correct_not_grounded"] == 1
+    assert rows["unanswerable"]["correct_not_grounded"] is None  # no fact to be grounded in
+
+
+def test_diagnostics_table_shows_a_single_value_when_min_equals_max():
+    table = diagnostics_markdown(diagnostics([record("lookup-1", "lookup", 1.0), record("lookup-2", "lookup", 0.0)]))
+    row = table.strip().split("\n")[2]
+    assert row.startswith("| lookup | 2 | 0 | 1 |") and row.endswith("| 2 | 0 | 0 |")
+
+
+def test_the_comparison_report_has_every_section_and_names_both_systems():
+    ids = [f"lookup-{i}" for i in range(4)]
+    report = comparison_report(run({i: 1 for i in ids}), "baseline", run({i: n < 2 for n, i in enumerate(ids)}), "agent")
+    for heading in ("## baseline", "## agent", "agent against baseline, paired, plain correctness",
+                    "correct AND grounded", "What each system did: baseline", "What each system did: agent"):
+        assert heading in report
+    assert "Difference, agent - baseline" in report
+
+
+from agentic_rag.report import comparison_report  # noqa: E402,F401
