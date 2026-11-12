@@ -2,7 +2,7 @@
 
 An agent that decides *how* to answer a question — look it up in a Wikipedia knowledge base, compute something, chain two lookups, or admit the answer isn't there — built on top of the retrieval pipeline from [rag-wikipedia](https://github.com/SarankanSivananthan/rag-wikipedia), and evaluated the same way: measured, with intervals, against a plain fixed-pipeline baseline on the same questions.
 
-> **Status: in progress.** The code and the evaluation set are done and tested; the comparison itself has not been run yet, so there are **no results in this README** and none are claimed. It is updated as each piece lands.
+> **Status:** built, tested and evaluated once, with one small local model (`llama3.2:3b`). With that model the agent did **worse** than the fixed pipeline; see [Results](#results) for what that does and does not show.
 
 ## Goal
 
@@ -16,8 +16,91 @@ A tool-using agent is easy to demo and hard to evaluate. The question this proje
 - [x] Scoring: answer correctness, number match, abstention, tool use, bootstrap intervals, paired comparison (`metrics.py`, `report.py`)
 - [x] Fixed-pipeline baseline (`baseline.py`) and LangGraph agent (`agent.py`), tested with a scripted model
 - [x] Evaluation runner with per-question records and resume (`cli.py`, `scripts/run_eval.py`)
-- [ ] Run both systems on the 98 questions with the same real model (needs an OpenAI key or a local Ollama model)
-- [ ] Results and honest limitations in this README
+- [x] Run both systems on the 98 questions with the same model (`llama3.2:3b` through Ollama)
+- [x] Results and honest limitations in this README
+- [ ] Not done: a stronger model, and a separate development set to tune the agent on (see [What this does not show](#what-this-does-not-show))
+
+## Results
+
+**One run, one small model.** Both systems ran through the same loop on the same 98 questions with the same model: `llama3.2:3b` served locally by Ollama, temperature 0. The baseline took 15 minutes in total (9 s per question), the agent 38 minutes (23 s per question; about 1,000 input tokens per question against about 270). The agent's prompts were written before any run and were **not changed after seeing results**; a smoke test on 8 questions was run beforehand to check the plumbing, and nothing was tuned on these questions. The raw records are in [`results/`](results/) (every answer, its score, the tool trace with what each tool returned) and the full report in [`results/comparison.md`](results/comparison.md).
+
+"Correct" means the gold answer appears in the answer (a correct abstention for unanswerable questions); "grounded" means the facts it depends on were in the text the system actually retrieved. See [How answers are scored](#how-answers-are-scored).
+
+### Baseline (fixed pipeline: one search with the question, then answer)
+
+| Category | Questions | Correct (95% CI) | Correct and grounded (95% CI) | Calls to tools / question | Used the tools it needed | LLM calls | Latency (s) | Tokens in / out |
+|---|---|---|---|---|---|---|---|---|
+| lookup | 30 | 73% (57%-90%) | 73% (57%-90%) | 1.0 | 100% | 1.0 | 9.2 | 273 / 17 |
+| calculation | 24 | 33% (17%-54%) | 33% (17%-54%) | 1.0 | 0% | 1.0 | 9.3 | 275 / 16 |
+| multi-step | 24 | 17% (4%-33%) | 17% (4%-33%) | 1.0 | 100% | 1.0 | 8.6 | 286 / 13 |
+| unanswerable | 20 | 100% (100%-100%) | 100% (100%-100%) | 1.0 | 100% | 1.0 | 9.4 | 250 / 14 |
+| all (mixture) | 98 | 55% (46%-64%) | 55% (46%-64%) | 1.0 | 76% | 1.0 | 9.1 | 272 / 15 |
+
+### Agent (LangGraph, chooses its own tools)
+
+| Category | Questions | Correct (95% CI) | Correct and grounded (95% CI) | Calls to tools / question | Used the tools it needed | LLM calls | Latency (s) | Tokens in / out |
+|---|---|---|---|---|---|---|---|---|
+| lookup | 30 | 50% (33%-67%) | 43% (27%-60%) | 1.0 | 83% | 2.0 | 27.4 | 1009 / 41 |
+| calculation | 24 | 21% (4%-38%) | 0% (0%-0%) | 1.0 | 0% | 2.0 | 20.4 | 913 / 46 |
+| multi-step | 24 | 33% (17%-54%) | 12% (0%-25%) | 1.0 | 100% | 2.0 | 22.9 | 1080 / 45 |
+| unanswerable | 20 | 10% (0%-25%) | 10% (0%-25%) | 1.0 | 65% | 2.0 | 20.0 | 981 / 32 |
+| all (mixture) | 98 | 31% (22%-40%) | 18% (11%-26%) | 1.0 | 63% | 2.0 | 23.1 | 997 / 41 |
+
+### Agent against baseline, paired on the same questions
+
+Difference in percentage points, with a paired bootstrap interval; "only X right" counts the questions only that system got right; the sign test uses only those disagreements. The p-values are per category and not adjusted for the five comparisons.
+
+**Plain correctness**
+
+| Category | Questions | baseline | agent | Difference, agent - baseline (95% CI) | Only baseline right | Only agent right | Sign test p |
+|---|---|---|---|---|---|---|---|
+| lookup | 30 | 73% | 50% | -23 (-40 to -7) pts | 8 | 1 | 0.039 |
+| calculation | 24 | 33% | 21% | -12 (-38 to +12) pts | 6 | 3 | 0.508 |
+| multi-step | 24 | 17% | 33% | +17 (+0 to +38) pts | 1 | 5 | 0.219 |
+| unanswerable | 20 | 100% | 10% | -90 (-100 to -75) pts | 18 | 0 | 0.000 |
+| all (mixture) | 98 | 55% | 31% | -24 (-36 to -12) pts | 33 | 9 | 0.000 |
+
+**Correct and grounded in what was retrieved**
+
+| Category | Questions | baseline | agent | Difference, agent - baseline (95% CI) | Only baseline right | Only agent right | Sign test p |
+|---|---|---|---|---|---|---|---|
+| lookup | 30 | 73% | 43% | -30 (-50 to -10) pts | 10 | 1 | 0.012 |
+| calculation | 24 | 33% | 0% | -33 (-54 to -17) pts | 8 | 0 | 0.008 |
+| multi-step | 24 | 17% | 12% | -4 (-12 to +0) pts | 1 | 0 | 1.000 |
+| unanswerable | 20 | 100% | 10% | -90 (-100 to -75) pts | 18 | 0 | 0.000 |
+| all (mixture) | 98 | 55% | 18% | -37 (-47 to -27) pts | 37 | 1 | 0.000 |
+
+### What each system did
+
+| Category | Questions | Said "I don't know" | Tool calls per question (min-max) | Searched at all | Searched twice or more | Right but not grounded |
+|---|---|---|---|---|---|---|
+| lookup | 30 | 3 | 1 | 30 | 0 | 0 |
+| calculation | 24 | 14 | 1 | 24 | 0 | 0 |
+| multi-step | 24 | 19 | 1 | 24 | 0 | 0 |
+| unanswerable | 20 | 20 | 1 | 20 | 0 | n/a |
+
+| Category | Questions | Said "I don't know" | Tool calls per question (min-max) | Searched at all | Searched twice or more | Right but not grounded |
+|---|---|---|---|---|---|---|
+| lookup | 30 | 1 | 1 | 25 | 0 | 2 |
+| calculation | 24 | 5 | 1 | 0 | 0 | 5 |
+| multi-step | 24 | 4 | 1 | 24 | 0 | 5 |
+| unanswerable | 20 | 2 | 1 | 13 | 0 | n/a |
+
+### What the numbers show
+
+- **With this model the agent was worse than the fixed pipeline: 31% correct overall against 55%, and 18% against 55% once an answer must also be grounded.** Read the categories, not the mixture. The clearest gaps are unanswerable questions (10% against 100%), lookups (50% against 73%, interval -40 to -7 points) and calculations (0% grounded against 33%).
+- **The agent never chained searches.** It made exactly one tool call on every one of the 98 questions and answered after the result, so none of the 24 multi-step questions got the two searches they need. When the first search did not contain the answer it answered anyway.
+- **On calculations it never searched at all (0 of 24).** It called `date_difference` straight away with dates it made up (for Faraday's age at death it passed 1809 and 1867), then reported the result. It also ignored what the tool told it: for Celsius the tool returned an error (end date before start date) and the agent answered 65; for Lincoln the tool returned "0 years" and the agent answered 52. The answers that happened to be right were not grounded: 0% grounded.
+- **On unanswerable questions it answered from memory instead of abstaining (18 of 20).** It said "Accra", "Daniel Tompkins" and "Canberra" in spite of an instruction not to use its own knowledge. In several cases it used the calculator as a way to emit a number it already "knew" (`expression: '12'` for the number of eggs a duck lays).
+- **The baseline's 100% on unanswerable questions is not a sign of good judgement about the knowledge base.** It abstained on 3 of 30 lookups, 14 of 24 calculations and 19 of 24 multi-step questions too: it says "I don't know" whenever its one search does not surface the answer, which is also why it scores so low on multi-step (17%). Abstaining is easy to score well on questions that have no answer.
+- **The agent's apparent lead on multi-step questions is memory, not search.** On plain correctness it is ahead (33% against 17%, +17 points) but the interval touches zero (0 to +38) and the sign test gives p = 0.22: not distinguishable from noise. And 5 of its 8 right answers were not grounded: the retrieved text did not contain them. On the stricter criterion the baseline is level or slightly ahead (17% against 12%).
+
+### What this does not show
+
+- **Nothing here is a statement about agents in general.** It is one 3-billion-parameter model, run once. A model that is better at following tool-use instructions could behave very differently, and that is the experiment that matters next: the same harness with a stronger model. It has not been run.
+- **The agent was not tuned, deliberately.** An obvious change (for example, forcing a search before any calculation) might help a lot, but trying it on these 98 questions and reporting the result would be tuning on the test set. Testing prompt changes needs a separate development set, which does not exist yet.
+- **Wide intervals.** With 20 to 30 questions per category, only the larger gaps are distinguishable from noise (unanswerable, lookup, calculation on the grounded criterion). The multi-step comparison is not.
+- **The metric has leniencies**, listed under [How answers are scored](#how-answers-are-scored): "contained in the answer" can credit a verbose answer, and grounding can overstate. The evaluation set also leans on U.S. presidents and a few scientists, so the results describe this corpus, not retrieval in general.
 
 ## Evaluation design
 
